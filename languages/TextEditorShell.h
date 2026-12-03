@@ -32,41 +32,135 @@ struct TextEditorShell {
 
 	static bool isSpecialParameter(ImWchar c) {
 		// $0-$9, $@, $*, $#, $?, $$, $!, $-
-		return (c >= '0' && c <= '9') || c == '@' || c == '*' || c == '#' || c == '?' || c == '$' || c == '!' || c == '-';
+		return (c >= '0' && c <= '9') || c == '@' || c == '*' || c == '#' || c == '?' || c == '$' || c == '!' ||
+			c == '-';
+	}
+
+	static bool isWordJoiner(ImWchar c) {
+		// codepoints that don't end a word when a name follows (for-each-ref, configure.in, /usr/bin, a#b)
+		return c == '-' || c == '.' || c == '/' || c == '#';
+	}
+
+	static TextEditor::Iterator skipWord(TextEditor::Iterator i, TextEditor::Iterator end) {
+		while (i < end) {
+			if (isNameChar(*i)) {
+				i++;
+
+			} else if (isWordJoiner(*i)) {
+				auto next = i;
+
+				if (++next < end && isNameChar(*next)) {
+					i = next;
+
+				} else {
+					break;
+				}
+
+			} else {
+				break;
+			}
+		}
+
+		return i;
 	}
 
 	static TextEditor::Iterator tokenize(TextEditor::Iterator start, TextEditor::Iterator end, TextEditor::Color& color) {
-		auto i = start;
+		TextEditor::Iterator i = start;
+		const auto c = *i;
+		i++;
 
-		if (*i++ != '$' || i >= end) {
-			return start;
-		}
-
-		if (*i == '{') {
-			// parameter expansion (${name}, ${#name}, ${name:-default})
-			while (i < end && *i != '}') {
+		if (c == '\\') {
+			// an escaped codepoint never starts a string, a comment or a variable (it\'s, \#, \$)
+			if (i < end) {
 				i++;
 			}
 
-			color = TextEditor::Color::preprocessor;
-			return i < end ? ++i : i;
-
-		} else if (isNameStart(*i)) {
-			// variable ($name)
-			while (i < end && isNameChar(*i)) {
-				i++;
-			}
-
-			color = TextEditor::Color::preprocessor;
+			color = TextEditor::Color::punctuation;
 			return i;
 
-		} else if (isSpecialParameter(*i)) {
-			// positional or special parameter ($1, $@, $#)
-			color = TextEditor::Color::preprocessor;
-			return ++i;
+		} else if (c == '$' && i < end) {
+			if (*i == '{') {
+				// parameter expansion (${name}, ${#name}, ${name:-${other}})
+				int depth = 0;
+
+				while (i < end) {
+					if (*i == '{') {
+						depth++;
+
+					} else if (*i == '}') {
+						depth--;
+					}
+
+					i++;
+
+					if (depth == 0) {
+						break;
+					}
+				}
+
+				color = TextEditor::Color::preprocessor;
+				return i;
+
+			} else if (isNameStart(*i)) {
+				// variable ($name)
+				while (i < end && isNameChar(*i)) {
+					i++;
+				}
+
+				color = TextEditor::Color::preprocessor;
+				return i;
+
+			} else if (isSpecialParameter(*i)) {
+				// positional or special parameter ($1, $@, $#)
+				i++;
+				color = TextEditor::Color::preprocessor;
+				return i;
+			}
+
+		} else if (c == '-' && i < end && (*i == '-' || isNameStart(*i))) {
+			// option (-n, --in-place)
+			while (i < end && *i == '-') {
+				i++;
+			}
+
+			color = TextEditor::Color::identifier;
+			return skipWord(i, end);
+
+		} else if (c >= '0' && c <= '9') {
+			// number in another base (16#ff, 2#1010)
+			while (i < end && *i >= '0' && *i <= '9') {
+				i++;
+			}
+
+			auto next = i;
+
+			if (i < end && *i == '#' && ++next < end && isNameChar(*next)) {
+				while (next < end && isNameChar(*next)) {
+					next++;
+				}
+
+				color = TextEditor::Color::number;
+				return next;
+			}
+
+		} else if (isNameStart(c)) {
+			// a word that continues after a name (for-each-ref) is not a keyword
+			auto nameEnd = i;
+
+			while (nameEnd < end && isNameChar(*nameEnd)) {
+				nameEnd++;
+			}
+
+			auto wordEnd = skipWord(nameEnd, end);
+
+			if (wordEnd != nameEnd) {
+				color = TextEditor::Color::identifier;
+				return wordEnd;
+			}
 		}
 
-		// command substitution, arithmetic expansion and ANSI-C quoting ($(, $((, $') are left to the other rules
+		// command substitution, arithmetic expansion, ANSI-C quoting ($(, $((, $')
+		// and plain names are left to the other rules
 		return start;
 	}
 
@@ -87,7 +181,7 @@ struct TextEditorShell {
 			};
 
 			static const char* const declarations[] = {
-				"alias", "declare", "export", "function", "local", "readonly", "typeset"
+				"alias", "declare", "export", "function", "let", "local", "readonly", "typeset", "unset"
 			};
 
 			for (auto& keyword : keywords) { language.keywords.insert(keyword); }
